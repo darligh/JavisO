@@ -17,7 +17,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
-      - run: gradle assembleDebug --no-daemon
+      - name: Build
+        run: set -o pipefail; gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+      - name: Report errors
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          { echo '```'; grep -E "^e: |error:|What went wrong|Caused by|FAILED|not found|Could not" -A3 build.log | head -80; echo '```'; } > err.txt
+          gh api repos/${{ github.repository }}/commits/${{ github.sha }}/comments -F body=@err.txt
       - name: Release APK
         env:
           GH_TOKEN: ${{ github.token }}
