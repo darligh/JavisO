@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.CalendarContract
 import android.provider.ContactsContract
+import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.telephony.SmsManager
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -137,10 +138,9 @@ object Tools {
             }
             "find_contact" -> {
                 val sb = StringBuilder()
-                val P = ContactsContract.CommonDataKinds.Phone
                 ctx.contentResolver.query(
-                    P.CONTENT_URI, arrayOf(P.DISPLAY_NAME, P.NUMBER),
-                    "${P.DISPLAY_NAME} LIKE ?", arrayOf("%${a.getString("name")}%"), null
+                    Phone.CONTENT_URI, arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER),
+                    "${Phone.DISPLAY_NAME} LIKE ?", arrayOf("%${a.getString("name")}%"), null
                 )?.use { c -> while (c.moveToNext()) sb.append("${c.getString(0)}: ${c.getString(1)}\n") }
                 sb.toString().ifBlank { "없음 (연락처 권한 확인)" }
             }
