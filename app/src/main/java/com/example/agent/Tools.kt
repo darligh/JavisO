@@ -13,7 +13,8 @@ import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.telephony.SmsManager
-import okhttp3.OkHttpClient
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,8 +27,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 object Tools {
-    private val http = OkHttpClient()
-    private val DANGEROUS = setOf("shell", "write_file", "send_sms", "click_text", "tap", "swipe", "type_text")
+    private val DANGEROUS = setOf("shell", "termux", "write_file", "send_sms", "click_text", "tap", "swipe", "type_text")
 
     private fun t(name: String, desc: String, vararg params: Pair<String, String>): JSONObject {
         val props = JSONObject()
@@ -41,12 +41,20 @@ object Tools {
 
     val defs = JSONArray(
         listOf(
-            t("shell", "앱 샌드박스 안에서 sh 명령 실행", "cmd" to "실행할 명령"),
-            t("read_file", "텍스트 파일 읽기", "path" to "파일 경로"),
+            t("ask_google", "구글 검색으로 최신 정보·사실을 확인하고 출처와 함께 답을 받음", "query" to "질문 또는 검색어"),
+            t("web_search", "간단한 웹 검색(제목/URL/요약)", "query" to "검색어"),
+            t("http_get", "URL 페이지 내용을 텍스트로 가져오기", "url" to "URL"),
+            t("code_interpreter", "클라우드 파이썬 샌드박스에서 코드를 실행해 계산·데이터 분석·변환 수행", "task" to "수행할 작업(필요한 데이터 포함)"),
+            t("termux", "폰의 Termux에서 bash 실행 (python, node, git, pip, pkg 등 사용 가능)", "cmd" to "bash 명령"),
+            t("analyze_file", "이미지/PDF/오디오/문서/텍스트 파일을 분석하고 질문에 답함", "path" to "파일 경로", "question" to "질문"),
+            t("look_screen", "현재 화면을 스크린샷으로 보고 설명/분석", "question" to "질문"),
+            t("create_file", "파일 생성. 확장자로 형식 결정: docx/pdf(마크다운풍 텍스트), xlsx(CSV 입력, =로 시작하면 수식), md/txt/html/csv/py/json 등", "name" to "파일명(확장자 포함)", "content" to "내용"),
+            t("open_file", "파일을 관련 앱으로 열기", "path" to "파일 경로"),
+            t("share_file", "파일 공유 시트 열기", "path" to "파일 경로"),
+            t("read_file", "파일 읽기 (txt/코드/docx/xlsx/pptx 지원)", "path" to "파일 경로"),
             t("write_file", "텍스트 파일 쓰기(덮어쓰기)", "path" to "파일 경로", "content" to "내용"),
             t("list_dir", "폴더 목록 보기", "path" to "폴더 경로 (예: /sdcard)"),
-            t("web_search", "웹 검색 (상위 결과 제목/URL/요약)", "query" to "검색어"),
-            t("http_get", "URL 페이지 내용을 텍스트로 가져오기", "url" to "URL"),
+            t("shell", "앱 샌드박스 안에서 sh 명령 실행(제한적)", "cmd" to "실행할 명령"),
             t("open_url", "브라우저/앱에서 URL 열기", "url" to "URL"),
             t("list_apps", "설치된 앱 목록(이름: 패키지)"),
             t("open_app", "패키지명으로 앱 실행", "package" to "패키지명"),
@@ -68,6 +76,27 @@ object Tools {
         )
     )
 
+    fun mimeOf(f: File): String {
+        val ext = f.extension.lowercase()
+        if (ext in setOf("md", "txt", "log", "py", "kt", "java", "js", "ts", "yaml", "yml", "sh", "c", "cpp", "h", "toml", "ini")) return "text/plain"
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+
+    fun openFile(ctx: Context, path: String, share: Boolean): String {
+        val f = File(path)
+        if (!f.exists()) return "파일 없음: $path"
+        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+        val mime = mimeOf(f)
+        val i = if (share)
+            Intent.createChooser(
+                Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null
+            )
+        else Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return "열림"
+    }
+
     private fun strip(h: String) = h
         .replace(Regex("(?s)<(script|style)[^>]*>.*?</\\1>"), "")
         .replace(Regex("<[^>]+>"), " ")
@@ -80,12 +109,29 @@ object Tools {
         val svc = AgentService.inst
         fun needSvc() = "접근성 서비스가 꺼져 있습니다. 앱 설정(⚙)에서 접근성을 켜 주세요."
         return when (name) {
+            "ask_google" -> Gemini.ask(ctx, a.getString("query"))
+            "code_interpreter" -> Gemini.code(ctx, a.getString("task"))
+            "analyze_file" -> Gemini.analyze(ctx, a.getString("path"), a.optString("question", "내용을 분석해줘"))
+            "look_screen" -> {
+                if (svc == null) needSvc() else {
+                    val img = svc.screenshot()
+                    if (img == null) "스크린샷 실패(Android 11 이상 필요). screen 도구를 사용하세요."
+                    else Gemini.image(ctx, img, "image/jpeg", a.optString("question", "화면을 설명해줘"))
+                }
+            }
+            "termux" -> Termux.run(ctx, a.getString("cmd"))
+            "create_file" -> FileMaker.create(ctx, a.getString("name"), a.getString("content"))
+            "open_file" -> openFile(ctx, a.getString("path"), false)
+            "share_file" -> openFile(ctx, a.getString("path"), true)
             "shell" -> {
                 val p = ProcessBuilder("sh", "-c", a.getString("cmd")).redirectErrorStream(true).start()
                 if (!p.waitFor(30, TimeUnit.SECONDS)) p.destroy()
                 p.inputStream.bufferedReader().readText().ifBlank { "(출력 없음)" }
             }
-            "read_file" -> File(a.getString("path")).readText().take(8000)
+            "read_file" -> {
+                val f = File(a.getString("path"))
+                (FileMaker.extract(f) ?: f.readText()).take(12000)
+            }
             "write_file" -> {
                 val f = File(a.getString("path")); f.parentFile?.mkdirs()
                 f.writeText(a.getString("content")); "저장됨"
@@ -94,7 +140,7 @@ object Tools {
                 ?.joinToString("\n") { (if (it.isDirectory) "[D] " else "    ") + it.name } ?: "접근 불가"
             "web_search" -> {
                 val q = URLEncoder.encode(a.getString("query"), "UTF-8")
-                val html = http.newCall(
+                val html = Llm.http.newCall(
                     Request.Builder().url("https://html.duckduckgo.com/html/?q=$q")
                         .header("User-Agent", "Mozilla/5.0 (Linux; Android 14)").build()
                 ).execute().use { it.body?.string() ?: "" }
@@ -107,8 +153,8 @@ object Tools {
                     "${i + 1}. ${strip(m.groupValues[2])}\n$u\n${snips.getOrNull(i)?.let { strip(it.groupValues[1]) } ?: ""}"
                 }.joinToString("\n\n").ifBlank { "결과 없음" }
             }
-            "http_get" -> http.newCall(Request.Builder().url(a.getString("url")).build()).execute()
-                .use { r -> val b = r.body?.string() ?: ""; (if (b.trimStart().startsWith("<")) strip(b) else b).take(8000) }
+            "http_get" -> Llm.http.newCall(Request.Builder().url(a.getString("url")).build()).execute()
+                .use { r -> val b = r.body?.string() ?: ""; (if (b.trimStart().startsWith("<")) strip(b) else b).take(10000) }
             "open_url" -> {
                 ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(a.getString("url"))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 "열림"

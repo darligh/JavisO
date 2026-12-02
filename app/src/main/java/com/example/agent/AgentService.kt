@@ -3,7 +3,13 @@ package com.example.agent
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
+import android.os.Build
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
@@ -69,5 +75,32 @@ class AgentService : AccessibilityService() {
             else -> return "지원하지 않는 키"
         }
         return if (performGlobalAction(a)) "완료" else "실패"
+    }
+
+    fun screenshot(): ByteArray? {
+        if (Build.VERSION.SDK_INT < 30) return null
+        val latch = CountDownLatch(1)
+        var out: ByteArray? = null
+        takeScreenshot(android.view.Display.DEFAULT_DISPLAY, Executors.newSingleThreadExecutor(),
+            object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(r: AccessibilityService.ScreenshotResult) {
+                    try {
+                        val hb = r.hardwareBuffer
+                        val bmp = Bitmap.wrapHardwareBuffer(hb, r.colorSpace)
+                        if (bmp != null) {
+                            val sw = bmp.copy(Bitmap.Config.ARGB_8888, false)
+                            val sc = Bitmap.createScaledBitmap(sw, sw.width / 2, sw.height / 2, true)
+                            val bo = ByteArrayOutputStream()
+                            sc.compress(Bitmap.CompressFormat.JPEG, 80, bo)
+                            out = bo.toByteArray()
+                        }
+                        hb.close()
+                    } catch (e: Exception) {}
+                    latch.countDown()
+                }
+                override fun onFailure(code: Int) { latch.countDown() }
+            })
+        latch.await(8, TimeUnit.SECONDS)
+        return out
     }
 }

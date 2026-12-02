@@ -7,11 +7,21 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private const val SYSTEM = """당신은 안드로이드 폰에서 동작하는 자율 에이전트입니다.
-도구(파일, 쉘, 앱 실행, 화면 읽기/조작, SMS, 연락처, 캘린더, 알림, 클립보드, 웹 검색)를 사용해 요청을 단계적으로 수행하세요.
-화면을 조작하기 전에는 항상 screen 도구로 현재 화면을 확인하세요.
-사용자의 선호나 반복적으로 필요한 정보를 알게 되면 remember 도구로 저장하세요.
-위험하거나 되돌릴 수 없는 작업은 실행 전에 무엇을 할지 짧게 설명하세요.
+private const val SYSTEM = """당신은 안드로이드 폰에서 동작하는 고성능 자율 에이전트입니다.
+
+[작업 방식]
+- 복잡한 요청은 먼저 3~6줄의 번호 계획을 짧게 말한 뒤 도구로 실행하고, 끝에서 결과를 검증해 보고하세요.
+- 도구가 실패하면 원인을 분석해 다른 방법으로 재시도하고, 3번 실패하면 상황을 사용자에게 보고하세요.
+
+[도구 선택]
+- 최신 정보·사실 확인: ask_google (출처를 함께 알려주세요). 단순 검색은 web_search, 페이지 본문은 http_get.
+- 계산·데이터 분석·변환: code_interpreter. 앱/스크립트 개발·설치·실행·git: termux.
+- 첨부 파일: 이미지·PDF·오디오는 analyze_file, 텍스트·docx·xlsx·pptx는 read_file 또는 analyze_file.
+- 문서/표/PDF 제작: create_file (docx, xlsx, pdf, md 등) 후 결과 경로를 알려주세요.
+- 화면: 텍스트는 screen, 시각적 확인은 look_screen. 조작 전에는 항상 먼저 확인하세요.
+- 사용자의 선호나 반복 정보를 알게 되면 remember로 저장하세요.
+- 위험하거나 되돌릴 수 없는 작업은 실행 전에 무엇을 할지 짧게 설명하세요.
+
 답변은 한국어로 간결하게, 필요하면 마크다운(굵게, 목록, 코드블록)을 사용하세요."""
 
 class Agent(
@@ -41,10 +51,50 @@ class Agent(
     private fun call(ps: List<Provider>): JSONObject {
         var last: Exception? = null
         for (p in ps) {
+            try { return Llm.stream(p, history, Tools.defs) { log("stream", it) } }
+            catch (e: HttpErr) { last = e; log("warn", "⚠ ${e.message?.take(160)}"); continue }
+            catch (e: Exception) { log("reset", "") }
             try { return Llm.chat(p, history, Tools.defs) }
             catch (e: Exception) { last = e; log("warn", "⚠ ${e.message?.take(160)}") }
         }
         throw last ?: RuntimeException("사용 가능한 제공자가 없습니다. 설정(⚙)에서 키를 입력하세요.")
+    }
+
+    /** 대화가 너무 길어지면 오래된 부분을 요약으로 교체 */
+    private fun compact(ps: List<Provider>) {
+        if (history.toString().length < 70000) return
+        var keepFrom = -1
+        var acc = 0
+        for (i in history.length() - 1 downTo 1) {
+            acc += history.getJSONObject(i).toString().length
+            if (acc > 25000 && history.getJSONObject(i).optString("role") == "user") { keepFrom = i; break }
+        }
+        if (keepFrom <= 1) return
+        val old = StringBuilder()
+        for (i in 1 until keepFrom) {
+            val m = history.getJSONObject(i)
+            val c = m.optString("content", "")
+            if (c.isNotBlank() && c != "null") old.append(m.optString("role")).append(": ").append(c.take(1500)).append("\n")
+        }
+        val req = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", "아래 대화를 핵심만 한국어로 요약하세요: 사용자의 목표, 결정사항, 만든 파일과 경로, 남은 일. 600자 이내."))
+            .put(JSONObject().put("role", "user").put("content", old.toString().take(30000)))
+        for (p in ps) {
+            try {
+                val s = Llm.chat(p, req, null).optString("content", "")
+                if (s.isNotBlank() && s != "null") {
+                    val keep = ArrayList<JSONObject>()
+                    for (i in keepFrom until history.length()) keep.add(history.getJSONObject(i))
+                    val sys = history.getJSONObject(0)
+                    while (history.length() > 0) history.remove(0)
+                    history.put(sys)
+                    history.put(JSONObject().put("role", "user").put("content", "[이전 대화 요약]\n$s"))
+                    keep.forEach { history.put(it) }
+                    log("tool", "긴 대화를 요약해 정리했어요")
+                    return
+                }
+            } catch (e: Exception) {}
+        }
     }
 
     fun run(text: String, ps: List<Provider>) {
@@ -53,7 +103,8 @@ class Agent(
         history.getJSONObject(0).put("content", SYSTEM + Store.memory(ctx) + "\n\n현재 시각: $now")
         history.put(JSONObject().put("role", "user").put("content", text))
         try {
-            repeat(20) {
+            compact(ps)
+            repeat(25) {
                 if (cancelled) { log("warn", "중단됨"); return }
                 val msg = call(ps)
                 history.put(msg)
@@ -68,9 +119,10 @@ class Agent(
                     val result = try {
                         Tools.exec(ctx, f.getString("name"), args, confirm) { log("tool", it) }
                     } catch (e: Exception) { "ERROR: ${e.message}" }
+                    Regex("^\\[\\[FILE\\]\\](.+)").find(result)?.let { log("file", it.groupValues[1].trim()) }
                     history.put(
                         JSONObject().put("role", "tool").put("tool_call_id", c.optString("id"))
-                            .put("content", result.take(6000))
+                            .put("content", result.replace("[[FILE]]", "").take(6000))
                     )
                 }
             }
