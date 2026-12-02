@@ -1,0 +1,9 @@
+<resources>
+    <color name="c_bg">#131314</color>
+    <color name="c_surface">#1E1F20</color>
+    <color name="c_bubble">#2F3133</color>
+    <color name="c_text">#E3E3E3</color>
+    <color name="c_sub">#9AA0A6</color>
+    <color name="c_accent">#A8C7FA</color>
+    <color name="c_on_accent">#062E6F</color>
+</resources>

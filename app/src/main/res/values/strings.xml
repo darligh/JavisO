@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Phone Agent</string>
+    <string name="a11y_desc">AI 에이전트가 화면을 읽고 조작할 수 있도록 허용합니다.</string>
+</resources>
