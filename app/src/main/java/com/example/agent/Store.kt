@@ -9,6 +9,7 @@ object Store {
     fun newId() = System.currentTimeMillis().toString()
     fun save(c: Context, id: String, h: JSONArray) { File(dir(c), "$id.json").writeText(h.toString()) }
     fun load(c: Context, id: String) = JSONArray(File(dir(c), "$id.json").readText())
+    fun delete(c: Context, id: String) { File(dir(c), "$id.json").delete() }
     fun clear(c: Context) { dir(c).listFiles()?.forEach { it.delete() } }
 
     fun list(c: Context): List<Pair<String, String>> =

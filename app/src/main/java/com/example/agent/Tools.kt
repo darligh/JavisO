@@ -27,7 +27,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 object Tools {
-    private val DANGEROUS = setOf("shell", "termux", "write_file", "send_sms", "click_text", "tap", "swipe", "type_text")
+    private val DANGEROUS = setOf("shell", "termux", "run_macro", "write_file", "send_sms", "click_text", "tap", "swipe", "type_text")
 
     private fun t(name: String, desc: String, vararg params: Pair<String, String>): JSONObject {
         val props = JSONObject()
@@ -58,7 +58,9 @@ object Tools {
             t("open_url", "브라우저/앱에서 URL 열기", "url" to "URL"),
             t("list_apps", "설치된 앱 목록(이름: 패키지)"),
             t("open_app", "패키지명으로 앱 실행", "package" to "패키지명"),
-            t("screen", "현재 화면의 텍스트와 좌표 읽기"),
+            t("run_macro", "화면 조작 동작 묶음을 N번 빠르게 반복(LLM 호출 없이 실행). 반드시 먼저 click_text/screen으로 한 번 직접 시험해 동작을 확인한 뒤 사용. steps는 JSON 배열 문자열: [{\"a\":\"click\",\"v\":\"텍스트\"},{\"a\":\"tap\",\"v\":\"x,y\"},{\"a\":\"swipe\",\"v\":\"x1,y1,x2,y2\"},{\"a\":\"scroll\"},{\"a\":\"back\"},{\"a\":\"type\",\"v\":\"글\"},{\"a\":\"wait\",\"v\":\"800\"}]. 단계에 \"optional\":true를 넣으면 실패해도 계속. 시작 전 사용자 승인을 받음", "steps" to "JSON 배열 문자열", "repeat" to "반복 횟수(1~1000)", "delay_ms" to "단계 사이 대기 ms(1200 이상 권장)", "must_see" to "매 반복 시작 시 화면에 있어야 하는 텍스트(없으면 종료). 불필요하면 빈 문자열"),
+            t("wait", "지정한 시간(ms) 대기. 앱 전환 직후 화면 로딩 대기에 사용", "ms" to "대기 시간(최대 10000)"),
+            t("screen", "현재 화면의 텍스트·좌표·상태([click] [check] [scroll] [input]) 읽기"),
             t("click_text", "화면에서 해당 텍스트를 가진 요소 클릭", "text" to "텍스트"),
             t("tap", "화면 좌표 탭", "x" to "x좌표", "y" to "y좌표"),
             t("swipe", "스와이프(스크롤)", "x1" to "시작x", "y1" to "시작y", "x2" to "끝x", "y2" to "끝y"),
@@ -107,6 +109,7 @@ object Tools {
         if (name in DANGEROUS && !confirm("$name\n$a")) return "사용자가 거부함"
         log("$name  ${a.toString().take(120)}")
         val svc = AgentService.inst
+        if (!MainActivity.visible && name in setOf("click_text", "tap", "swipe", "type_text", "press", "open_app", "screen", "look_screen", "run_macro")) svc?.showStop()
         fun needSvc() = "접근성 서비스가 꺼져 있습니다. 앱 설정(⚙)에서 접근성을 켜 주세요."
         return when (name) {
             "ask_google" -> Gemini.ask(ctx, a.getString("query"))
@@ -166,8 +169,13 @@ object Tools {
             }
             "open_app" -> {
                 val i = ctx.packageManager.getLaunchIntentForPackage(a.getString("package"))
-                if (i == null) "앱을 찾을 수 없음" else { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); "실행됨" }
+                if (i == null) "앱을 찾을 수 없음" else { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); Thread.sleep(1500); "실행됨" }
             }
+            "run_macro" -> if (svc == null) needSvc() else Macro.run(
+                ctx, svc, a.getString("steps"), a.optString("repeat", "1").toIntOrNull() ?: 1,
+                a.optString("delay_ms", "1200").toLongOrNull() ?: 1200L, a.optString("must_see", ""), log
+            )
+            "wait" -> { Thread.sleep((a.optString("ms", "1000").toLongOrNull() ?: 1000L).coerceIn(0L, 10000L)); "대기 완료" }
             "screen" -> svc?.dump() ?: needSvc()
             "click_text" -> svc?.clickText(a.getString("text")) ?: needSvc()
             "tap" -> svc?.tap(a.getString("x").toFloat(), a.getString("y").toFloat(), null) ?: needSvc()
